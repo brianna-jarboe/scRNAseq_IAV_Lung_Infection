@@ -1,0 +1,212 @@
+---
+title: "Boyd et al. scRNAseq data (GSE24797) Analysis_Immune Cells"
+output: html_document
+author: "Brianna Jarboe"
+date: "03-FEB-2025"
+---
+
+```{r}
+# Set directories
+project_dir <- "C:/Users/tranklb/OneDrive - Drexel University/R_Projects"
+libs_dir <- "/Langlois/libs"
+data_dir <- "/Langlois/Matrices"
+```
+
+
+```{r}
+# Load libraries
+
+library(Seurat, lib.loc = file.path(project_dir,libs_dir))
+library(sctransform)
+library(ggplot2)
+library(dplyr)
+library(HGNChelper)
+library(openxlsx)
+library(stringr)
+library(data.table)
+library(purrr)
+library(forcats)
+```
+
+```{r}
+sessionInfo()
+```
+
+
+Subset Immune Compartment
+
+```{r}
+
+immune_only <-subset(seurat_clustered, cell_type ==c("Immune system cells", "Alveolar macrophages"))
+
+```
+
+
+Normalization with scTransform
+
+```{r}
+
+options(future.globals.maxSize = 8000 * 1024^2)
+#Split the object into conditions
+split_seurat <- SplitObject(immune_only, split.by = "condition")
+
+
+#Perform SCtransformation 
+dpi0 <- SCTransform(split_seurat[["dpi0"]],
+                    vst.flavor = "v2",
+                    vars.to.regress = c("percent.mt", "S.Score", "G2M.Score"))
+
+dpi1 <- SCTransform(split_seurat[["dpi1"]],
+                    vst.flavor = "v2",
+                    vars.to.regress = c("percent.mt", "S.Score", "G2M.Score"))
+
+
+dpi3 <- SCTransform(split_seurat[["dpi3"]],
+                    vst.flavor = "v2",
+                    vars.to.regress = c("percent.mt", "S.Score", "G2M.Score"))
+
+
+dpi6 <- SCTransform(split_seurat[["dpi6"]],
+                    vst.flavor = "v2",
+                    vars.to.regress = c("percent.mt", "S.Score", "G2M.Score"))
+
+```
+
+Integration
+
+```{r}
+
+dpi0_dpi6 <- list(dpi0 = dpi0, dpi1 = dpi1, dpi3 = dpi3, dpi6 = dpi6)
+integ_features <- SelectIntegrationFeatures(object.list = dpi0_dpi6, 
+                                            nfeatures = 3000) 
+
+
+# Prepare the SCT list object for integration
+dpi0_dpi6 <- PrepSCTIntegration(object.list = dpi0_dpi6,
+                                  anchor.features = integ_features)
+
+
+integ_anchors <- FindIntegrationAnchors(object.list = dpi0_dpi6, 
+                                        normalization.method = "SCT", 
+                                        anchor.features = integ_features)
+rm(dpi0_dpi6)
+immune_integrated <- IntegrateData(anchorset = integ_anchors, 
+                                   normalization.method = "SCT", k.weight = 80)
+```
+
+PCA/UMAP
+
+```{r}
+
+#Perform PCA
+immune_integrated <- RunPCA(object = immune_integrated, npcs=10)
+
+# Run UMAP
+immune_integrated <- RunUMAP(immune_integrated, 
+                             dims = 1:6,
+			     reduction = "pca")
+
+# Plot UMAP     
+DimPlot(immune_integrated, group.by = "condition")   
+
+```
+
+Clustering cells
+
+```{r}
+immune_clustered <- FindNeighbors(object = immune_integrated, 
+                                dims = 1:5)
+
+immune_clustered <- FindClusters(object = immune_clustered,
+                               resolution =.5)
+
+#Change factor levels of seurat integrated conditions:
+immune_clustered@meta.data$condition <- factor(immune_clustered@meta.data$condition, levels = c("dpi0","dpi1", "dpi3", "dpi6"))
+DimPlot(immune_clustered,
+        reduction = "umap",
+        label = TRUE,
+        label.size = 6) &
+  ggtitle("UMAP of integrated data-by cluster") &
+  labs(caption = "Resolution = 0.3")
+```
+
+Graphing percent flu infection
+
+```{r}
+#Reset default assay 
+DefaultAssay(immune_clustered) <- "RNA"
+
+#dpi6culate percent flu genes
+immune_clustered[["percent.flu"]] <- PercentageFeatureSet(immune_clustered, pattern = "flu-")
+
+summary(immune_clustered@meta.data$percent.flu)
+```
+
+
+
+Identifying cell types using established markers (automated method insufficient cell type detail for immune compartment)
+
+Markers
+```{r}
+# Immune Cells
+
+# NK cells: CD161 and CD94
+FeaturePlot(immune_clustered, features = c("Klrb1c", "Klrd1"), pt.size = 0.7, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("NK Cells: CD161 and CD94")
+
+# Macrophages: SIGLEC-F and CD68
+FeaturePlot(immune_clustered, features = c("Siglecf", "Marco"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Macrophages: SIGLEC-F and MARCO")
+
+# Dendritic cells: ITGAX and ITGAM
+FeaturePlot(immune_clustered, features = c("Itgax", "Itgam"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Dendritic Cells: ITGAX and ITGAM")
+
+# Basophils/Mast cells: MCP8 and CMA1
+FeaturePlot(immune_clustered, features = c("Mcpt8", "Gata2"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Basophils/Mast Cells: MCP8 and Gata2")
+
+# Immune cells: PTPRC
+FeaturePlot(immune_clustered, features = c("Ptprc"), pt.size = 0.7, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Immune Cells: PTPRC")
+
+# T cells: CD3E
+FeaturePlot(immune_clustered, features = c("Cd3e"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("T Cells: CD3E")
+
+# B cells: CD19
+FeaturePlot(immune_clustered, features = c("Cd19"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("B Cells: CD19")
+
+# Neutrophils: CXCR2 and IL1R2
+FeaturePlot(immune_clustered, features = c("Cxcr2", "Il1r2"), pt.size = 0.7, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Neutrophils: CXCR2 and IL1R2")
+
+DimPlot(immune_clustered,
+        reduction = "umap",
+        label = TRUE,
+        label.size = 6) &
+  ggtitle("UMAP of integrated data-by cluster") &
+  labs(caption = "Resolution = 0.3")
+```
+```{r}
+
+cluster_assignments <- c("3" = "NK cells", 
+                         "7" = "AMs", 
+                         "0" = "DCs/Myeloid",
+                         "8"="Neutrophils",
+                         "5"="DCs/Myeloid",
+                         "6" = "Basophils/Mast cells",
+                         "4"="T cells",
+                         "2"="B cells",
+                         "1"="Neutrophils")
+
+# Add a new metadata column 'cell_type' to the Seurat object
+immune_clustered$cell_type <- NA
+
+# Assign cell types based on cluster numbers
+for (cluster in names(cluster_assignments)) {
+  cell_type <- cluster_assignments[[cluster]]
+  immune_clustered$cell_type[immune_clustered$seurat_clusters == cluster] <- cell_type
+}
+
+DimPlot(immune_clustered,
+        reduction = "umap",
+        label = TRUE,
+        label.size = 6,group.by = "cell_type")
+```
+
+
+

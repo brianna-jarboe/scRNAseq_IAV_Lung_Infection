@@ -1,0 +1,68 @@
+#!/bin/bash
+#SBATCH --time=24:00:00 # days-hours
+#SBATCH --partition=general
+#SBATCH --job-name=cellrngr  # Job name
+#SBATCH --array=0-3 #can be 1,2,3, etc.
+#SBATCH --nodes=1 
+#SBATCH --ntasks=16 # Number of cores
+#SBATCH --mem=64G #  ( --mem Memory pool for all cores, ie mem per nod)
+#SBATCH --output=counts-cellrngr-%A-%a.out # File to which STDOUT will be written
+#SBATCH --error=counts-cellrngr-%A-%a.err # File to which STDERR will be written
+#SBATCH --mail-type=begin        # send email when job begins
+#SBATCH --mail-type=fail         # send email if job fails
+#SBATCH --mail-type=END # Type of email notification- BEGIN,END,FAIL,ALL
+
+
+## Record the start time
+start=`date +%s`
+
+## Record the host being run on
+echo "Hostname: $(eval hostname)"
+
+
+THREADS=${SLURM_NTASKS}
+MEM=$(expr ${SLURM_MEM_PER_NODE} / 1024)
+
+echo "Allocated threads: " $THREADS
+echo "Allocated memory: " $MEM
+
+
+export PATH=/rs01/home/tranklb/Apps/cellranger-8.0.1:$PATH 
+#or if are already on the path, do nothing
+
+##Sample ID array
+SampleIDs=(CD45Neg_0dpi CD45Neg_1dpi CD45Neg_3dpi CD45Neg_6dpi)
+
+## provide the script the row # of the sample to be run
+sample=${SampleIDs[${SLURM_ARRAY_TASK_ID}]}
+
+
+## Set the parameters for the run
+basedir=/scripts/scripts/CRCountSlum_MousePR8_Data
+transcriptome=/CellRangerReferences/GRCm39-PR8_genome
+fastqs="${basedir}"
+
+## CellRanger count call
+call="cellranger count \
+  --id=${sample} \
+  --sample=${sample} \
+  --transcriptome=${transcriptome} \
+  --fastqs=${fastqs} \
+  --localcores=${THREADS} \
+  --create-bam=true \
+  --chemistry=fiveprime \
+  --localmem=${MEM}"
+
+
+## Echo the call
+echo $call
+## Evaluate the call
+eval $call
+
+## Record the start time, and output runtime
+end=`date +%s`
+runtime=$((end-start))
+echo $runtime
+
+
+

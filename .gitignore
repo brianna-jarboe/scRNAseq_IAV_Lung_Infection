@@ -1,0 +1,18 @@
+# Ignore raw FASTQs and large data
+fastqs_GEO/
+fastqs_GEO_cloud/
+*.fastq
+*.fastq.gz
+*.fq
+*.fq.gz
+
+# Ignore SLURM logs
+slurm-*.out
+slurm-*.err
+
+# Common editor / OS cruft
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/

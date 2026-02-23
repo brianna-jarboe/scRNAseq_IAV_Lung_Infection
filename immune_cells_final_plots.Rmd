@@ -1,0 +1,100 @@
+---
+title: "Boyd et al. scRNAseq data (GSE24797) Analysis_Immune Cells"
+output: html_document
+author: "Brianna Jarboe"
+date: "03-FEB-2025"
+---
+Libraries
+```{r}
+# Load required libraries
+library(Seurat)
+library(ggplot2)
+library(dplyr)
+```
+
+Subset
+```{r}
+# First subset immune cell types and 0 dpi and 6 dpi
+sub_boyd_immune <-subset(immune_clustered, condition!=c("dpi0","dpi1") & cell_type!="NA")
+
+```
+
+Violin Plot
+```{r}
+df <-sub_boyd_immune@meta.data
+# Given list of cell types
+cell_type_order <- c("Basophils/Mast cells", 
+                     "NK cells","B cells",
+                     "T cells",
+                     "Neutrophils",
+                     "DCs/Myeloid",
+                      "AMs")  
+
+# Calculate the average percent.flu for each cell_type
+avg_percent_flu <- aggregate(percent.flu ~ cell_type, data = df, mean)
+
+# Reorder cell_type based on the given list
+df$cell_type <- factor(df$cell_type, levels = cell_type_order)
+
+# Merge the average percent.flu back into the original data
+df <- merge(df, avg_percent_flu, by = "cell_type", suffixes = c("", "_avg"))
+
+# Create the ggplot object
+e <- ggplot(df, aes(x = cell_type, y = percent.flu))
+
+# Plot with charcoal grey outline, thicker lines, and thicker text
+plot <- e + 
+  geom_violin(aes(fill = percent.flu_avg), trim = FALSE, color = "black", size = .5) + 
+  scale_fill_gradientn(colors = c("white", "red"), name = "Mean Percent Flu") +
+  labs(x = "", y = "Percent IAV Transcript Expression") +
+  theme_classic() +
+  theme(
+    legend.position = "right",
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1),
+    axis.line = element_line(color = "black", size = .5),
+    axis.ticks = element_line(size = .5),
+    axis.text = element_text(size = 13),
+    axis.title = element_text(size = 13),
+    panel.grid.major = element_blank(),  # Remove major grid lines
+    panel.grid.minor = element_blank()   # Remove minor grid lines
+  ) + geom_hline(yintercept = 0.2, linetype = "dotted", size = 1)+
+  scale_y_continuous(trans = 'log10', limits = c(0.005, 10))
+
+# Show the plot
+print(plot)
+```
+Horizontal Stacked Bar Chart
+```{r}
+# Calculate infection proportion per cell type
+infection_proportions <- sub_boyd_immune@meta.data %>%
+    group_by(cell_type) %>%
+    summarise(infected_proportion = sum(flu_fraction != "Uninfected") / n()) %>%
+    arrange((infected_proportion))
+
+# Load ggplot2 library
+library(ggplot2)
+
+# Generate horizontal stacked bar chart
+plot <- ggplot(infection_proportions, aes(x = reorder(cell_type, +infected_proportion), y = infected_proportion, fill = infected_proportion)) +
+    geom_bar(stat = "identity", color = "black", size = 0.5) +  # Add outlines to bars
+    labs(
+         x = "",
+         y = "Proportion Infected",
+         fill = "Proportion Infected") +  # Add legend title
+    theme_minimal() +  # Use a minimal theme to remove grey background
+    theme(
+    legend.position = "right",  # Position the legend on the right
+    axis.line = element_line(size = 0.5),
+    axis.text = element_text(size = 13),
+    axis.title = element_text(size = 13),
+    panel.grid.major = element_blank(),  # Remove major grid lines
+    panel.grid.minor = element_blank()   # Remove minor grid lines
+  ) +  # Add line for x-axis
+    scale_fill_gradient(low = "white", high = "red") +
+    coord_flip() + ylim(0, 0.16)
+
+# Show the plot
+print(plot)
+
+```
+

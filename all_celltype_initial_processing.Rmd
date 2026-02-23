@@ -1,0 +1,518 @@
+---
+title: "Boyd et al. scRNAseq data (GSE24797) Analysis_All Cells"
+output: html_document
+author: "Brianna Jarboe"
+date: "03-FEB-2025"
+---
+```{r}
+# Analysis supporting:
+# Jarboe et al., 2025 — Lung Cell Fates During Influenza
+#
+# Processing strategy, QC filtering, and infection threshold definitions were harmonized with:
+# Roach et al., 2024 (PNAS)
+# "Tropism for Ciliated Cells Is the Dominant Driver of Influenza Viral Burst Size 
+# in the Human Airway" — https://doi.org/10.1073/pnas.2320303121
+# Reference code at: https://github.com/langloislab/roach_shepherd_mickelson_2023
+
+```
+
+```{r}
+# Set directories
+project_dir <- "C:/Users/tranklb/OneDrive - Drexel University/R_Projects"
+libs_dir <- "/Langlois/libs"
+data_dir <- "/Langlois/Matrices"
+```
+
+```{r}
+# Load libraries
+
+library(Seurat, lib.loc = file.path(project_dir,libs_dir))
+library(sctransform)
+library(ggplot2)
+library(dplyr)
+library(HGNChelper)
+library(openxlsx)
+library(stringr)
+library(data.table)
+library(purrr)
+library(forcats)
+```
+```{r}
+sessionInfo()
+```
+
+
+```{r eval=FALSE}
+#Load control and 1, 3, and 6 dpi infected gene expression matrices (output by CellRanger)
+#Data can be downloaded from GEO under accession number GSE247979.
+dpi0.data <- Read10X_h5(file.path(project_dir, data_dir,"CD45Neg_0dpi_filtered_feature_bc_matrix.h5"))
+dpi1.data <- Read10X_h5(file.path(project_dir, data_dir,"CD45Neg_1dpi_filtered_feature_bc_matrix.h5"))
+dpi3.data <- Read10X_h5(file.path(project_dir, data_dir,"CD45Neg_3dpi_filtered_feature_bc_matrix.h5"))
+dpi6.data <- Read10X_h5(file.path(project_dir, data_dir,"CD45Neg_6dpi_filtered_feature_bc_matrix.h5"))
+
+```
+
+```{r Create Seurat object and generate QC metrics}
+dpi0 <- CreateSeuratObject(counts = dpi0.data,
+                           min.features = 200,
+                           project = "dpi0")
+dpi1 <- CreateSeuratObject(counts = dpi1.data,
+                           min.features = 200,
+                           project = "dpi1")
+
+dpi3 <- CreateSeuratObject(counts = dpi3.data,
+                           min.features = 200,
+                           project = "dpi3")                           
+
+dpi6 <- CreateSeuratObject(counts = dpi6.data,
+                           min.features = 200,
+                           project = "dpi6")
+
+
+#Add a metadata column 'condition'  
+dpi0[["condition"]] <- "dpi0"
+dpi1[["condition"]] <- "dpi1"
+dpi3[["condition"]] <- "dpi3"
+dpi6[["condition"]] <- "dpi6"
+
+
+#Merge two Seurat objects
+merged_seurat <- merge(x = dpi0, 
+                       y = c(dpi1,dpi3,dpi6), 
+                       add.cell.id = c("dpi0","dpi1","dpi3", "dpi6"))
+
+#Annotate mitochondrial genes
+merged_seurat[["percent.mt"]] <- PercentageFeatureSet(merged_seurat, pattern = "^mt-")
+
+#Calculate number of genes detected per UMI (give a sense of data complexity)
+merged_seurat[["log10GenesPerUMI"]] <- log10(merged_seurat$nFeature_RNA) / log10(merged_seurat$nCount_RNA)
+
+#Create column that replicates the rownames
+merged_seurat[["cells"]] <- rownames(merged_seurat@meta.data)
+```
+
+
+
+Cells captured per condition:
+
+```{r}
+
+merged_seurat@meta.data %>%
+  ggplot(aes(x=condition, fill=condition)) + 
+  	geom_bar() +
+  	theme_classic() +
+  	theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1)) +
+  	theme(plot.title = element_text(hjust=0.5, face="bold")) +
+  	ggtitle("Number of cells per condition")
+
+```
+
+UMI counts per cell:
+
+```{r}
+merged_seurat@meta.data %>% 
+  	ggplot(aes(color=condition, x=nCount_RNA, fill= condition)) + 
+  	geom_density(alpha = 0.2) + 
+  	scale_x_log10() + 
+  	theme_classic() +
+  	ylab("Cell density") +
+    geom_vline(xintercept = 500, linetype = "dotted") +
+    geom_vline(xintercept = 50000, linetype = "dotted") +
+    ggtitle("Number of UMIs per cell")
+```
+
+Number of genes per cell:
+
+```{r}
+#pdf("final/results/Genes per cell density plot.pdf")
+merged_seurat@meta.data %>% 
+  	ggplot(aes(color=condition, x=nFeature_RNA, fill= condition)) + 
+  	geom_density(alpha = 0.2) + 
+  	theme_classic() +
+  	scale_x_log10() + 
+    ggtitle("Genes detected per cell") +
+  	geom_vline(xintercept = 600, linetype = "dotted")
+#dev.off()
+```
+
+Number of genes per UMI:
+
+```{r}
+
+merged_seurat@meta.data %>% 
+  	ggplot(aes(color=condition, x=log10GenesPerUMI, fill= condition)) + 
+  	geom_density(alpha = 0.2) + 
+  	theme_classic() +
+  	scale_x_log10() +
+    geom_vline(xintercept = 0.8, linetype = "dotted") +
+  ggtitle("Average genes per UMI\n(Complexity metric)")
+
+```
+
+Histogram of the mitochondrial gene counts:
+
+```{r}
+merged_seurat@meta.data %>% 
+  	ggplot(aes(color=condition, x=percent.mt, fill=condition)) + 
+  	geom_density(alpha = 0.2) + 
+  	scale_x_log10() + 
+  	theme_classic() +
+  	geom_vline(xintercept = 7.5, linetype = "dotted") +
+    ggtitle("Percent mitochondrial gene counts")
+```
+
+
+Cell quality filtering
+
+```{r}
+merged_seurat <- subset(merged_seurat,
+                                 subset = (nCount_RNA > 500) & 
+                                   (nCount_RNA < 50000) &
+                                   (nFeature_RNA > 600) &
+                                   (log10GenesPerUMI > 0.8) &
+                                   (percent.mt < 7.5))
+
+#pdf("final/results/QC violin plots after filtering.pdf")
+VlnPlot(merged_seurat, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3, group.by = "condition")
+#dev.off()
+```
+
+Check for cell cycle gene expression
+
+```{r}
+s.genes <- cc.genes$s.genes
+g2m.genes <- cc.genes$g2m.genes
+merged_seurat <- NormalizeData(merged_seurat) #Normalize the data
+merged_seurat <- FindVariableFeatures(merged_seurat, selection.method = "vst") #Find variable genes
+merged_seurat <- ScaleData(merged_seurat) #Scale the data
+merged_seurat <- RunPCA(merged_seurat) # Perform PCA on the variable genes
+
+merged_seurat <- CellCycleScoring(merged_seurat, 
+                                 g2m.features = g2m.genes, 
+                                 s.features = s.genes)
+```
+
+
+
+PCA colored by cell cycle phase:
+
+```{r}
+#pdf("final/results/Cell cycle PCA plot.pdf")
+DimPlot(merged_seurat,
+        reduction = "pca",
+        group.by= "Phase")
+#dev.off()
+```
+
+
+ Check for MT gene expression
+
+```{r}
+#Get distribution of MT gene expression:
+summary(merged_seurat@meta.data$percent.mt)
+
+#Based on these values, create a new variable to  bin cells based on level of MT gene expression
+merged_seurat@meta.data$mitoFr <- cut(merged_seurat@meta.data$percent.mt, 
+                   breaks=c(-Inf, 8.4534, 14.0768, 18.8004, Inf), 
+                   labels=c("Low","Medium","Medium high", "High"))
+```
+
+Plot PCA and color according to their MT gene expression "bin".
+
+```{r}
+#pdf("final/results/MT fraction PCA plot.pdf")
+DimPlot(merged_seurat,
+        size=10,
+        reduction = "pca",
+        group.by = "mitoFr")
+#dev.off()
+```
+
+
+
+```{r}
+#Calculate percent flu genes
+merged_seurat[["percent.flu"]] <- PercentageFeatureSet(merged_seurat, pattern = "flu-")
+
+```
+
+ Normalization with scTransform
+
+```{r message=FALSE, warning=FALSE}
+
+options(future.globals.maxSize = 8000 * 1024^2)
+#Split the object into dpi0 and dpi6 conditions
+split_seurat <- SplitObject(merged_seurat, split.by = "condition")
+
+#Perform SCtransformation for the dpi0 dataset first
+dpi0 <- SCTransform(split_seurat[["dpi0"]],
+                    vst.flavor = "v2",
+                    vars.to.regress = c("percent.mt", "S.Score", "G2M.Score", "percent.flu"))
+#Perform SCtransformation for the dpi0 dataset first
+dpi1 <- SCTransform(split_seurat[["dpi1"]],
+                    vst.flavor = "v2",
+                    vars.to.regress = c("percent.mt", "S.Score", "G2M.Score", "percent.flu"))
+
+#Then for the dpi6-infected dataset
+dpi3 <- SCTransform(split_seurat[["dpi3"]],
+                    vst.flavor = "v2",
+                    vars.to.regress = c("percent.mt", "S.Score", "G2M.Score", "percent.flu"))
+
+#Then for the dpi6-infected dataset
+dpi6 <- SCTransform(split_seurat[["dpi6"]],
+                    vst.flavor = "v2",
+                    vars.to.regress = c("percent.mt", "S.Score", "G2M.Score", "percent.flu"))
+
+```
+
+Integration
+
+```{r}
+
+dpi0_dpi6 <- list(dpi0 = dpi0, dpi1 = dpi1, dpi3 = dpi3, dpi6 = dpi6)
+integ_features <- SelectIntegrationFeatures(object.list = dpi0_dpi6, 
+                                            nfeatures = 3000) 
+
+
+dpi0_dpi6 <- PrepSCTIntegration(object.list = dpi0_dpi6,
+                                  anchor.features = integ_features)
+
+integ_anchors <- FindIntegrationAnchors(object.list = dpi0_dpi6, 
+                                        normalization.method = "SCT", 
+                                        anchor.features = integ_features)
+rm(dpi0_dpi6)
+seurat_integrated <- IntegrateData(anchorset = integ_anchors, 
+                                   normalization.method = "SCT")
+```
+
+PCA/UMAP
+
+```{r}
+
+
+seurat_integrated <- RunPCA(object = seurat_integrated, npcs=40)
+
+
+seurat_integrated <- RunUMAP(seurat_integrated, 
+                             dims = 1:30,
+			     reduction = "pca")
+
+
+DimPlot(seurat_integrated, group.by = "condition")   
+
+```
+
+Clustering cells
+
+```{r}
+seurat_clustered <- FindNeighbors(object = seurat_integrated, 
+                                dims = 1:20)
+
+seurat_clustered <- FindClusters(object = seurat_clustered,
+                               resolution =0.4)
+
+#Change factor levels of seurat integrated conditions:
+seurat_clustered@meta.data$condition <- factor(seurat_clustered@meta.data$condition, levels = c("dpi0","dpi1", "dpi3", "dpi6"))
+
+#pdf("final/results/Integrated UMAP-by cluster.pdf")
+DimPlot(seurat_clustered,
+        reduction = "umap",
+        label = TRUE,
+        label.size = 6, cols=c("dodgerblue2", "#E31A1C", "green4", "#6A3D9A", "#FF7F00", "black", "gold1","skyblue2", "#FB9A99","palegreen2","#CAB2D6", "#FDBF6F", "gray70","khaki2","maroon", "orchid1", "deeppink1", "blue1", "steelblue4", "darkturquoise", "green1", "yellow4", "yellow3","khaki2","maroon", "orchid1", "deeppink1", "blue1", "steelblue4", "darkturquoise", "green1", "yellow4", "yellow3","khaki2","maroon", "orchid1", "deeppink1", "blue1")) &
+  ggtitle("UMAP of integrated data-by cluster") &
+  labs(caption = "Resolution = 0.4")
+#dev.off()
+```
+
+
+
+
+```{r}
+#Reset default assay 
+DefaultAssay(seurat_clustered) <- "RNA"
+```
+
+Make violin plot of percent flu read distribution, showing all percentages:
+
+```{r}
+VlnPlot(seurat_clustered, features = c("percent.flu"), group.by = "condition")
+```
+
+Plot of percent flu for everything below 1 percent:
+
+```{r}
+VlnPlot(subset(seurat_clustered,
+               subset = percent.flu < 1), features = c("percent.flu"), group.by = "condition") &
+  ggtitle("percent.flu for only cells with < 1% flu") &
+  geom_hline(yintercept = 0.07, linetype = "dotted")
+
+```
+
+
+```{r}
+#Create bins for low, medium, or highly flu-infected cells. (same as Roach et al.)
+seurat_clustered@meta.data$flu_fraction <- cut(seurat_clustered@meta.data$percent.flu, 
+                   breaks=c(-Inf, 0.2, 1, 10, Inf), 
+                   labels=c("Uninfected","Low","Medium", "High"))
+seurat_clustered@meta.data$status <- cut(seurat_clustered@meta.data$percent.flu, 
+                   breaks=c(-Inf, 1
+                            , Inf), 
+                   labels=c("Uninfected","Infected"))
+mycols <- c("lightgray", "#FFFF99", "orange", "red")
+
+#pdf("final/results/Fraction flu reads per cell-UMAP.pdf)
+DimPlot(seurat_clustered,
+        size=10,
+        reduction = "umap",
+        group.by = "flu_fraction",
+        cols = alpha(mycols,0.66)) &
+  ggtitle("Fraction of flu reads per cell\nCombined analysis") &
+  labs(caption = "Uninfected: < 0.07% flu\nLow: 0.07-1% flu\nMedium: 1-10% flu\nHigh: >10% flu")
+#dev.off()
+```
+
+
+
+Find conserved markers in each cluster:
+
+```{r}
+
+get_conserved <- function(cluster){
+  FindConservedMarkers(seurat_clustered,
+                       assay = "RNA",
+                       ident.1 = cluster,
+                       grouping.var = "condition",
+                       only.pos = TRUE) %>%
+    tibble::rownames_to_column(var = "gene") %>%
+    cbind(cluster_id = cluster, .)
+  }
+
+#Get markers for all 18 clusters
+conserved_markers <- map_dfr(c(0:18), get_conserved)
+```
+
+```{r}
+cluster_marker_list <- conserved_markers %>%
+  filter(minimump_p_val < 0.05) %>%
+  group_by(cluster_id) %>%
+  arrange(desc(dpi0_avg_log2FC), .by_group = TRUE)
+```
+
+
+```{r}
+#Load scripts from SCType github
+
+source("https://raw.githubusercontent.com/IanevskiAleksandr/sc-type/master/R/gene_sets_prepare.R"); source("https://raw.githubusercontent.com/IanevskiAleksandr/sc-type/master/R/sctype_score_.R")
+# load auto-detection function
+source("https://raw.githubusercontent.com/IanevskiAleksandr/sc-type/master/R/auto_detect_tissue_type.R")
+db_ = "https://raw.githubusercontent.com/IanevskiAleksandr/sc-type/master/ScTypeDB_full.xlsx";
+
+#Prepare cell type marker database from scType
+tissue = "Lung" # e.g. Immune system,Pancreas,Liver,Eye,Kidney,Brain,Lung,Adrenal,Heart,Intestine,Muscle,Placenta,Spleen,Stomach,Thymus 
+
+# prepare gene sets
+gs_list = gene_sets_prepare(db_, tissue)
+
+# get cell-type by cell matrix
+es.max = sctype_score(scRNAseqData = seurat_clustered[["integrated"]]@scale.data, 
+                      scaled = TRUE,
+                      gs = gs_list$gs_positive,
+                      gs2 = gs_list$gs_negative)
+
+
+# merge by cluster
+cL_resutls = do.call("rbind", lapply(unique(seurat_clustered@meta.data$seurat_clusters), function(cl){
+    es.max.cl = sort(rowSums(es.max[ ,rownames(seurat_clustered@meta.data[seurat_clustered@meta.data$seurat_clusters==cl, ])]), decreasing = !0)
+    head(data.frame(cluster = cl, type = names(es.max.cl), scores = es.max.cl, ncells = sum(seurat_clustered@meta.data$seurat_clusters==cl)), 10)
+}))
+sctype_scores = cL_resutls %>% group_by(cluster) %>% top_n(n = 1, wt = scores)  
+
+# set low-confident (low ScType score) clusters to "unknown"
+sctype_scores$type[as.numeric(as.character(sctype_scores$scores)) < sctype_scores$ncells/4] = "Unknown"
+sctype_scores[,1:3]
+```
+
+
+```{r}
+#Merge cell types with cluster IDs on UMAP
+
+seurat_clustered <- seurat_clustered
+
+seurat_clustered@meta.data$cell_type = ""
+for(j in unique(sctype_scores$cluster)){
+  cl_type = sctype_scores[sctype_scores$cluster==j,]; 
+  seurat_clustered@meta.data$cell_type[seurat_clustered@meta.data$seurat_clusters == j] = as.character(cl_type$type[1])
+}
+
+seurat_clustered@meta.data$cell_type <- as.factor(seurat_clustered@meta.data$cell_type)
+
+# Rename cell types to abbreviated/consistent naming
+
+seurat_clustered@meta.data <- seurat_clustered@meta.data %>%
+  mutate(., cell_type = fct_recode(cell_type,
+                                       "Club/Goblet cells" = "Airway goblet cells", 
+                                       "Type I AECs"="Pulmonary alveolar type I cells", 
+                                       "Type II AECs"="Pulmonary alveolar type II cells",
+                                       "Endothelial cells"="Endothelial cell",
+                                   "Other/Doublet"="Cancer stem cells"))
+
+Idents(seurat_clustered) <- "cell_type"
+
+DimPlot(seurat_clustered, reduction = "umap", label = FALSE, repel = TRUE, group.by = 'cell_type', order = rev(c("Ciliated cells", "Secretory and goblet cells", "Basal cells",  "Airway epithelial cells", "Club cells", "Ionocytes"))) &
+  ggtitle("Integrated UMAP by cell type") &
+  scale_color_manual(values = c("dodgerblue2", "#E31A1C", "green4", "#6A3D9A", "#FF7F00", "black", "gold1","skyblue2", "#FB9A99","palegreen2","#CAB2D6", "#FDBF6F", "gray70","khaki2","maroon", "orchid1", "deeppink1", "blue1", "steelblue4", "darkturquoise", "green1", "yellow4", "yellow3","khaki2","maroon", "orchid1", "deeppink1", "blue1", "steelblue4", "darkturquoise", "green1", "yellow4", "yellow3","khaki2","maroon", "orchid1", "deeppink1", "blue1"))
+
+```
+
+Markers for confirmation
+```{r}
+## Epithelial compartment
+
+# Alveolar type 1 cells: AGER and HOPX
+FeaturePlot(seurat_clustered, features = c("Ager", "Hopx"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Alveolar Type 1 Cells: AGER and HOPX")
+
+# Alveolar type 2 cells: SFTPC and SLC34A2
+FeaturePlot(seurat_clustered, features = c("Sftpc", "Slc34a2"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Alveolar Type 2 Cells: SFTPC and SLC34A2")
+
+# Goblet cells: MUC5AC and SPDEF
+FeaturePlot(seurat_clustered, features = c("Muc5ac", "Spdef"), pt.size = 0.7, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Goblet Cells: MUC5AC and SPDEF")
+
+# Club cells: SCGB1A1 and MUC5B
+FeaturePlot(seurat_clustered, features = c("Scgb1a1", "Muc5b"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Club Cells: SCGB1A1 and MUC5B")
+
+# Tuft cells: LRMP and CALCA
+FeaturePlot(seurat_clustered, features = c("Irag2", "Calca"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Tuft Cells: LRMP and CALCA")
+```
+
+```{r}
+## Immune Cells
+
+# NK cells: CD161 and CD94
+FeaturePlot(seurat_integrated, features = c("Klrb1c", "Klrd1"), pt.size = 0.7, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("NK Cells: CD161 and CD94")
+
+# Macrophages: SIGLEC-F and CD68
+FeaturePlot(seurat_clustered, features = c("Siglecf", "Cd68"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Macrophages: SIGLEC-F and CD68")
+
+# Dendritic cells: ITGAX and ITGAM
+FeaturePlot(seurat_clustered, features = c("Itgax", "Itgam"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Dendritic Cells: ITGAX and ITGAM")
+
+# Basophils/Mast cells: MCP8 and CMA1
+FeaturePlot(seurat_clustered, features = c("Mcpt8", "Cma1"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Basophils/Mast Cells: MCP8 and CMA1")
+
+# Immune cells: PTPRC
+FeaturePlot(seurat_clustered, features = c("Ptprc"), pt.size = 0.7, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Immune Cells: PTPRC")
+
+# T cells: CD3E
+FeaturePlot(seurat_clustered, features = c("Cd3e"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("T Cells: CD3E")
+
+# B cells: CD19
+FeaturePlot(seurat_clustered, features = c("Cd19"), pt.size = 0.3, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("B Cells: CD19")
+
+# Neutrophils: CXCR2 and IL1R2
+FeaturePlot(seurat_clustered, features = c("Cxcr2", "Il1r2"), pt.size = 0.7, ncol = 2, cols = c("ivory2", "royalblue3")) + ggtitle("Neutrophils: CXCR2 and IL1R2")
+```
+
+
+
+
+
